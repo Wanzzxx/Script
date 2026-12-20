@@ -1,0 +1,316 @@
+local RS=game:GetService("RunService")
+local HS=game:GetService("HttpService")
+local TP=game:GetService("TeleportService")
+local TS=game:GetService("TweenService")
+local Stats=game:GetService("Stats")
+local LP=game.Players.LocalPlayer
+local RM=game.ReplicatedStorage.Remotes
+local DELAY,MAXPING,SAMPLES,RELOAD=0.1,150,5,""
+local W="Waiting for unique ID... (Press Roll Once)"
+local M={
+    ["Trait Roll"]={R=RM.Traits.Roll,ui="TraitsUi",node="CurrentTrait",noun="trait",items={"Lucky","Demon","Cursed","Evolved","Void","Blessed"},sel={}},
+    ["Grade Roll"]={R=RM.Grades.Roll,ui="GradesUi",node="CurrentGrade",leaf="TraitName",noun="grade",items={"Σ","魔","皇","龍","Ω","∞","神"},alt={["Σ"]="\u{2211}",["Ω"]="\u{2126}"},sel={}},
+}
+local modes={"Trait Roll","Grade Roll"}
+local cur,on,rolls,msg,tn=M[modes[1]],false,0,nil,""
+local lag,hop,hopping,hm,nextTry,ps=0,false,false,nil,0,{}
+local byR={}
+for _,v in pairs(M) do byR[v.R]=v end
+local genv=getgenv()
+if genv.AutoTrait then genv.AutoTrait:Destroy() end
+
+local old
+old=hookmetamethod(game,"__namecall",newcclosure(function(self,...)
+    local m=byR[self]
+    if m and getnamecallmethod()=="InvokeServer" and not checkcaller() then
+        local a=...
+        if type(a)=="string" then m.id=a end
+    end
+    return old(self,...)
+end))
+
+local function read(m)
+    local pg=LP.PlayerGui
+    if not (m.cache and m.cache:IsDescendantOf(pg)) then
+        local o=pg:FindFirstChild(m.node,true)
+        if o and m.leaf then o=o:FindFirstChild(m.leaf,true) end
+        m.cache=o
+    end
+    local c=m.cache
+    local t=c and (c:FindFirstChildWhichIsA("TextLabel",true) or c)
+    local ok,v=pcall(function() return t.Text end)
+    return ok and v:gsub("<[^>]+>",""):match("^%s*(.-)%s*$") or nil
+end
+
+local function hit(t,m)
+    local l=t:lower()
+    for _,n in ipairs(m.items) do
+        if m.sel[n] and (l:find(n:lower(),1,true) or m.alt and m.alt[n] and l:find(m.alt[n],1,true)) then return n end
+    end
+end
+
+local function ping()
+    local ok,v=pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+    return ok and v or 0
+end
+
+local req=request or http_request
+local function get(u) return req and req({Url=u}).Body or game:HttpGet(u) end
+
+local C={bg=Color3.fromRGB(14,14,22),pn=Color3.fromRGB(28,28,44),ac=Color3.fromRGB(140,90,255),ac2=Color3.fromRGB(0,200,255),ok=Color3.fromRGB(80,230,140),wn=Color3.fromRGB(255,200,80),bd=Color3.fromRGB(255,85,100),tx=Color3.fromRGB(240,240,250),dm=Color3.fromRGB(140,140,165)}
+local GR={ok=ColorSequence.new(Color3.fromRGB(60,220,120),Color3.fromRGB(170,255,130)),bd=ColorSequence.new(Color3.fromRGB(255,70,90),Color3.fromRGB(255,160,70))}
+
+local function mk(c,p,par,r)
+    local i=Instance.new(c)
+    for k,v in pairs(p) do i[k]=v end
+    i.Parent=par
+    if r then mk("UICorner",{CornerRadius=UDim.new(0,r)},i) end
+    return i
+end
+
+local function txt(p,x,y,w,h,s,z,col,fnt)
+    return mk("TextLabel",{Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,h),BackgroundTransparency=1,Text=s,TextSize=z,TextColor3=col,Font=fnt or Enum.Font.GothamMedium,TextXAlignment=Enum.TextXAlignment.Left,TextWrapped=true,TextTruncate=Enum.TextTruncate.AtEnd},p)
+end
+
+local gui=mk("ScreenGui",{Name="AutoTrait",ResetOnSpawn=false},gethui and gethui() or game.CoreGui)
+genv.AutoTrait=gui
+local f=mk("Frame",{Size=UDim2.fromOffset(280,336),Position=UDim2.new(0,30,0.5,-168),BackgroundColor3=C.bg,Active=true,Draggable=true},gui,12)
+local sk=mk("UIStroke",{Thickness=2,Color=Color3.new(1,1,1)},f)
+local g=mk("UIGradient",{Color=ColorSequence.new(C.ac,C.ac2)},sk)
+
+local nf=mk("Frame",{Position=UDim2.fromOffset(16,16),Size=UDim2.fromOffset(250,10),BackgroundTransparency=1},gui)
+mk("UIListLayout",{Padding=UDim.new(0,8),SortOrder=Enum.SortOrder.LayoutOrder},nf)
+local TI=TweenInfo.new(0.4,Enum.EasingStyle.Quint,Enum.EasingDirection.Out)
+local seq=0
+local function notify(a,b,col,d)
+    seq+=1
+    local w=mk("Frame",{Size=UDim2.fromOffset(250,60),BackgroundTransparency=1,LayoutOrder=seq},nf)
+    local t=mk("Frame",{Position=UDim2.fromOffset(-280,0),Size=UDim2.fromScale(1,1),BackgroundColor3=C.bg},w,10)
+    mk("UIGradient",{Color=ColorSequence.new(C.ac,C.ac2)},mk("UIStroke",{Thickness=2,Color=Color3.new(1,1,1)},t))
+    mk("Frame",{Position=UDim2.fromOffset(12,11),Size=UDim2.fromOffset(8,8),BackgroundColor3=col},t,4)
+    txt(t,28,5,210,18,a,13,col,Enum.Font.GothamBold)
+    txt(t,28,24,212,32,b,11,C.dm)
+    TS:Create(t,TI,{Position=UDim2.fromOffset(0,0)}):Play()
+    task.delay(d or 4,function()
+        TS:Create(t,TI,{Position=UDim2.fromOffset(-280,0)}):Play()
+        task.wait(0.4)
+        w:Destroy()
+    end)
+end
+
+txt(f,14,6,110,22,"AUTO ROLLER",14,C.tx,Enum.Font.GothamBlack)
+local pg=txt(f,124,6,122,22,"PING -",12,C.dm,Enum.Font.GothamBold)
+pg.TextXAlignment=Enum.TextXAlignment.Right
+local x=mk("TextButton",{Position=UDim2.new(1,-30,0,6),Size=UDim2.fromOffset(22,22),BackgroundColor3=C.pn,Text="X",TextColor3=C.bd,Font=Enum.Font.GothamBold,TextSize=12},f,6)
+x.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+local function dbtn(y,h)
+    local b=mk("TextButton",{Position=UDim2.fromOffset(12,y),Size=UDim2.fromOffset(256,h),BackgroundColor3=C.pn,TextColor3=C.tx,Font=Enum.Font.GothamBold,TextSize=12,Text="",TextTruncate=Enum.TextTruncate.AtEnd},f,8)
+    mk("UIStroke",{Color=C.ac,Transparency=0.5},b)
+    return b
+end
+local function lst(y,n)
+    local l=mk("Frame",{Position=UDim2.fromOffset(12,y),Size=UDim2.fromOffset(256,n*26),BackgroundColor3=C.pn,Visible=false,ZIndex=5},f,8)
+    mk("UIStroke",{Color=C.ac},l)
+    return l
+end
+local function row(l,i,t)
+    return mk("TextButton",{Position=UDim2.fromOffset(0,(i-1)*26),Size=UDim2.fromOffset(256,26),BackgroundTransparency=1,Text="   "..t,TextColor3=C.tx,Font=Enum.Font.GothamMedium,TextSize=13,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=6},l)
+end
+
+local md,hp,dd=dbtn(38,28),dbtn(212,28),dbtn(248,30)
+md.Text="Mode: "..modes[1].."  ▼"
+
+local pill=mk("Frame",{Position=UDim2.fromOffset(12,72),Size=UDim2.fromOffset(256,36),BackgroundColor3=C.pn},f,8)
+local dot=mk("Frame",{Position=UDim2.fromOffset(10,13),Size=UDim2.fromOffset(10,10),BackgroundColor3=C.wn},pill,5)
+local status=txt(pill,28,0,222,36,"",12,C.tx,Enum.Font.GothamBold)
+
+local function card(cx,cy,w,cap)
+    local p=mk("Frame",{Position=UDim2.fromOffset(cx,cy),Size=UDim2.fromOffset(w,40),BackgroundColor3=C.pn},f,8)
+    local c=txt(p,10,3,w-20,14,cap,10,C.dm)
+    return txt(p,10,17,w-20,20,"-",14,C.tx,Enum.Font.GothamBold),c
+end
+local vCur,cap=card(12,116,124,"CURRENT TRAIT")
+local vRolls=card(144,116,124,"ROLLS")
+local vId=card(12,164,256,"UNIT ID")
+vId.TextSize=11
+
+local tg=mk("TextButton",{Position=UDim2.fromOffset(12,286),Size=UDim2.fromOffset(256,38),BackgroundColor3=C.pn,Text=""},f,8)
+local tgs=mk("UIStroke",{Color=C.ok,Thickness=1.5},tg)
+local tl=txt(tg,0,0,256,38,"START AUTO ROLL",15,Color3.new(1,1,1),Enum.Font.GothamBlack)
+tl.TextXAlignment=Enum.TextXAlignment.Center
+local tgg=mk("UIGradient",{Color=GR.ok},tl)
+
+local function setOn(v)
+    if on and not v then
+        local had=false
+        for _,m in pairs(M) do
+            if m.id then had=true end
+            m.id=nil
+        end
+        if had then notify("ID reset","Trait and Grade IDs cleared. Press Roll once to capture a new one.",C.wn,5) end
+    end
+    on=v
+    tl.Text=v and "STOP AUTO ROLL" or "START AUTO ROLL"
+    tgg.Color=v and GR.bd or GR.ok
+    tgs.Color=v and C.bd or C.ok
+end
+
+local function setHop(v)
+    hop=v
+    hp.Text="AUTO HOP: "..(v and "ON" or "OFF").."  (ping > "..MAXPING.."ms)"
+    hp.TextColor3=v and C.ok or C.dm
+    hp:FindFirstChildOfClass("UIStroke").Color=v and C.ok or C.ac
+end
+setHop(false)
+
+local list,ml=lst(0,1),lst(68,#modes)
+
+local function refresh()
+    local n={}
+    for _,t in ipairs(cur.items) do if cur.sel[t] then n[#n+1]=t end end
+    tn=table.concat(n,", ")
+    dd.Text=(#n>0 and tn or "Select target "..cur.noun.."s").."  ▼"
+end
+
+local function build()
+    for _,c in ipairs(list:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+    local n=#cur.items
+    list.Size=UDim2.fromOffset(256,n*26)
+    list.Position=UDim2.fromOffset(12,246-n*26)
+    for i,t in ipairs(cur.items) do
+        local b=row(list,i,t)
+        local box=mk("Frame",{Position=UDim2.new(1,-26,0.5,-7),Size=UDim2.fromOffset(14,14),BackgroundColor3=cur.sel[t] and C.ac or C.bg,ZIndex=7},b,4)
+        mk("UIStroke",{Color=C.ac},box)
+        b.MouseButton1Click:Connect(function()
+            cur.sel[t]=not cur.sel[t] or nil
+            box.BackgroundColor3=cur.sel[t] and C.ac or C.bg
+            refresh()
+        end)
+    end
+    refresh()
+end
+
+for i,name in ipairs(modes) do
+    row(ml,i,name).MouseButton1Click:Connect(function()
+        cur=M[name]
+        md.Text="Mode: "..name.."  ▼"
+        ml.Visible=false
+        setOn(false)
+        rolls=0 msg=nil lag=0
+        cap.Text="CURRENT "..cur.noun:upper()
+        build()
+        local u=LP.PlayerGui:FindFirstChild(cur.ui)
+        if u then u.Enabled=true end
+    end)
+end
+
+dd.MouseButton1Click:Connect(function() ml.Visible=false list.Visible=not list.Visible end)
+md.MouseButton1Click:Connect(function() list.Visible=false ml.Visible=not ml.Visible end)
+hp.MouseButton1Click:Connect(function() list.Visible=false ml.Visible=false setHop(not hop) end)
+tg.MouseButton1Click:Connect(function()
+    list.Visible=false ml.Visible=false
+    rolls=0 msg=nil
+    setOn(not on and next(cur.sel)~=nil)
+end)
+build()
+
+local function say(s,d)
+    hm=s
+    task.delay(d,function() if hm==s then hm=nil end end)
+end
+
+local function hopServer(avg)
+    hopping=true
+    local ok,res=pcall(function()
+        return HS:JSONDecode(get(("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100"):format(game.PlaceId)))
+    end)
+    local b
+    if ok and res and res.data then
+        for _,s in ipairs(res.data) do
+            if s.id~=game.JobId and s.ping and s.playing<s.maxPlayers-1 and (not b or s.ping<b.ping) then b=s end
+        end
+    end
+    if b and b.ping<MAXPING then
+        say(("Ping %.0fms. Hopping to a %.0fms server..."):format(avg,b.ping),20)
+        notify("Server hop",("Ping %.0fms. Moving to a %.0fms server."):format(avg,b.ping),C.bd,8)
+        if RELOAD~="" and queue_on_teleport then
+            queue_on_teleport(('loadstring(game:HttpGet("%s"))()'):format(RELOAD))
+        end
+        TP:TeleportToPlaceInstance(game.PlaceId,b.id,LP)
+    else
+        hopping=false
+        nextTry=os.clock()+30
+        say(b and ("Best server is %.0fms, staying here"):format(b.ping) or "No server list or ping data, retry in 30s",8)
+    end
+end
+
+local tc=TP.TeleportInitFailed:Connect(function()
+    hopping=false
+    nextTry=os.clock()+30
+    say("Hop failed, retry in 30s",8)
+    notify("Hop failed","Retrying in 30s.",C.bd)
+end)
+
+local hb=RS.Heartbeat:Connect(function()
+    local t=read(cur)
+    local h=on and t and hit(t,cur)
+    if h then
+        msg="Got "..h.." after "..rolls.." rolls!"
+        notify("Got "..h.."!","After "..rolls.." "..cur.noun.." rolls",C.ok,6)
+        setOn(false)
+    end
+    if on and not next(cur.sel) then setOn(false) end
+    for _,m in pairs(M) do
+        if m.id~=m.seen then
+            m.seen=m.id
+            if m.id then notify("ID captured",m.noun.." roll ready ("..m.id:sub(1,8)..")",C.ac2) end
+        end
+    end
+    g.Rotation=os.clock()*90%360
+    dot.BackgroundColor3=not cur.id and C.wn or on and C.ac2 or C.ok
+    local s
+    if hm then
+        s=hm
+    elseif on then
+        s=not cur.id and W or t and "Rolling... stops at "..tn or "Waiting for "..cur.noun.." UI..."
+    elseif msg then
+        s=cur.id and msg or msg.."\n"..W
+    else
+        s=not cur.id and W or not next(cur.sel) and "Select target "..cur.noun.."s first" or "Ready to roll"
+    end
+    status.Text=s
+    vCur.Text=t~=nil and t~="" and t or "-"
+    vRolls.Text=rolls.." ("..("%.2f"):format(lag).."s)"
+    vId.Text=cur.id or "-"
+end)
+gui.Destroying:Connect(function() hb:Disconnect() tc:Disconnect() end)
+
+task.spawn(function()
+    while gui.Parent and task.wait(1) do
+        local p=ping()
+        pg.Text=("PING %.0fms"):format(p)
+        pg.TextColor3=p<80 and C.ok or p<MAXPING and C.wn or C.bd
+        ps[#ps+1]=p
+        if #ps>SAMPLES then table.remove(ps,1) end
+        if hop and not hopping and #ps==SAMPLES and os.clock()>nextTry then
+            local s=0
+            for _,v in ipairs(ps) do s+=v end
+            s/=#ps
+            if s>MAXPING then hopServer(s) end
+        end
+    end
+end)
+
+task.spawn(function()
+    while gui.Parent and task.wait(DELAY) do
+        local c=cur
+        local t=read(c)
+        if on and not hopping and c.id and t and next(c.sel) and not hit(t,c) then
+            local s=os.clock()
+            pcall(c.R.InvokeServer,c.R,c.id)
+            lag=os.clock()-s
+            if cur==c then rolls+=1 end
+        end
+    end
+end)
