@@ -1,0 +1,94 @@
+local genv=getgenv()
+genv.SnipeRun=(genv.SnipeRun or 0)+1
+local run=genv.SnipeRun
+if genv.SnipeWin then pcall(function() genv.SnipeWin:Destroy() end) end
+
+local WindUI=loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+local MS=game:GetService("MarketplaceService")
+local R=game:GetService("ReplicatedStorage").Remotes.Monetization.BuyWithSeal
+local DELAY,EXAMPLE=0.1,3743320116
+local units,names,busy,last={},{},{},{}
+local sel,on,field={},false,"DeveloperProductId"
+
+pcall(function()
+    local pages=MS:GetDeveloperProductsAsync()
+    while true do
+        for _,p in ipairs(pages:GetCurrentPage()) do
+            if p.DeveloperProductId==EXAMPLE then field="DeveloperProductId" elseif p.ProductId==EXAMPLE then field="ProductId" end
+            local full=tostring(p.Name)
+            if full:upper():find("[LIMITED]",1,true) then
+                local n=full:gsub("%s*%b[]%s*$","")
+                if not units[n] then names[#names+1]=n end
+                units[n]=p
+            end
+        end
+        if pages.IsFinished then break end
+        pages:AdvanceToNextPageAsync()
+    end
+end)
+table.sort(names)
+
+local Window=WindUI:CreateWindow({Title="Snipe SAAP",Icon="shopping-cart",Author="auto buy limited units",Folder="SnipeSAAP",Size=UDim2.fromOffset(520,360)})
+genv.SnipeWin=Window
+local Tab=Window:Tab({Title="Snipe",Icon="target"})
+
+local dd=Tab:Dropdown({
+    Title="Limited units",
+    Desc="Pick the units to snipe",
+    Values=names,
+    Value={},
+    Multi=true,
+    AllowNone=true,
+    Callback=function(v) sel=v end
+})
+
+local tg=Tab:Toggle({
+    Title="Auto buy",
+    Desc="Keeps trying to buy the selected units",
+    Value=false,
+    Callback=function(v)
+        on=v
+        if v and #sel==0 then
+            WindUI:Notify({Title="No units selected",Content="Pick at least one unit in the dropdown.",Duration=4})
+        end
+    end
+})
+
+local cfg=Window.ConfigManager:CreateConfig("SaveFile1")
+cfg:Register("Units",dd)
+cfg:Register("AutoBuy",tg)
+pcall(function() cfg:Load() end)
+if type(dd.Value)=="table" then sel=dd.Value end
+if type(tg.Value)=="boolean" then on=tg.Value end
+
+if #names==0 then
+    WindUI:Notify({Title="No limited units found",Content="The developer product list was empty or blocked.",Duration=6})
+end
+
+task.spawn(function()
+    while genv.SnipeRun==run and task.wait(1) do
+        pcall(function() cfg:Save() end)
+    end
+end)
+
+task.spawn(function()
+    while genv.SnipeRun==run and task.wait(DELAY) do
+        if on then
+            for _,n in ipairs(sel) do
+                local id=units[n] and units[n][field]
+                if id and not busy[n] then
+                    busy[n]=true
+                    task.spawn(function()
+                        local ok,r=pcall(R.InvokeServer,R,id)
+                        busy[n]=nil
+                        local s=ok and tostring(r) or "error: "..tostring(r)
+                        if last[n]~=s then
+                            last[n]=s
+                            print("[Snipe] "..n.." -> "..s)
+                        end
+                    end)
+                end
+            end
+        end
+    end
+end)
