@@ -1,7 +1,3 @@
-if not game:IsLoaded() then game.Loaded:Wait() end
-local queue=(syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
-if queue then queue('loadstring(game:HttpGet("https://raw.githubusercontent.com/Wanzzxx/Script/refs/heads/main/SAAP"))()') end
-
 local genv=getgenv()
 genv.SnipeRun=(genv.SnipeRun or 0)+1
 local run=genv.SnipeRun
@@ -17,11 +13,11 @@ local LP=game.Players.LocalPlayer
 local RF=game:GetService("ReplicatedStorage"):WaitForChild("Remotes")
 local R=RF:WaitForChild("Monetization"):WaitForChild("BuyWithSeal")
 
-local DELAY,EXAMPLE,TIMEOUT=0.1,3743320116,2
-local units,names,busy,last={},{},{},{}
-local sel,on,field,nt,skipped={},false,"DeveloperProductId",0,{}
+local DELAY,FIELD,TIMEOUT=0.1,"ProductId",2
+local byName,busy,last={},{},{}
+local sel,on={},false
 
-local RDELAY,MAXPING,SAMPLES=0.1,150,5
+local RDELAY=0.1
 local W="Waiting for unique ID... (Press Roll Once)"
 local M={
     ["Trait Roll"]={R=RF:WaitForChild("Traits"):WaitForChild("Roll"),ui="TraitsUi",node="CurrentTrait",noun="trait",items={"Lucky","Demon","Cursed","Evolved","Void","Blessed"},sel={}},
@@ -29,7 +25,7 @@ local M={
 }
 local modes={"Trait Roll","Grade Roll"}
 local cur,rOn,rolls,msg,lag,pingNow=M[modes[1]],false,0,nil,0,0
-local hop,hopping,hm,nextTry,ps,ready=false,false,nil,0,{},false
+local hopping,hm,ready=false,nil,false
 local byR={}
 for _,v in pairs(M) do byR[v.R]=v end
 
@@ -77,37 +73,56 @@ local function toset(v)
     return s
 end
 
+local function fmt(v,d)
+    d=d or 0
+    if type(v)~="table" then return tostring(v) end
+    if d>3 then return "{...}" end
+    local p={}
+    for k,x in pairs(v) do p[#p+1]=tostring(k).."="..fmt(x,d+1) end
+    table.sort(p)
+    return "{"..table.concat(p,", ").."}"
+end
+
 local function say(s,d)
     hm=s
     task.delay(d,function() if hm==s then hm=nil end end)
 end
 
-for _=1,3 do
-    skipped={}
-    pcall(function()
+local all,complete={},false
+for _=1,5 do
+    all={}
+    local ok=pcall(function()
         local pages=MS:GetDeveloperProductsAsync()
         while true do
-            for _,p in ipairs(pages:GetCurrentPage()) do
-                if p.DeveloperProductId==EXAMPLE then field="DeveloperProductId" elseif p.ProductId==EXAMPLE then field="ProductId" end
-                local full=tostring(p.Name)
-                if full:lower():find("%f[%a]limited%f[%A]") then
-                    local n=full:gsub("%s*%b[]%s*$",""):gsub("%s*%b()%s*$","")
-                    if n=="" then n=full end
-                    if not units[n] then names[#names+1]=n end
-                    units[n]=p
-                else
-                    skipped[#skipped+1]=full
-                end
-            end
+            for _,p in ipairs(pages:GetCurrentPage()) do all[#all+1]=p end
             if pages.IsFinished then break end
             pages:AdvanceToNextPageAsync()
         end
     end)
-    if #names>0 then break end
+    if ok then
+        complete=true
+        break
+    end
     task.wait(1)
 end
-table.sort(names)
-print("[Snipe] units: "..#names.." | skipped: "..table.concat(skipped,", "))
+
+local lim,skip={},{}
+for _,p in ipairs(all) do
+    local full=tostring(p.Name)
+    local text=(full.." "..tostring(p.Description or "")):lower()
+    if text:find("%f[%a]limited%f[%A]") or text:find("%f[%a]ltd%f[%A]") then
+        local n=full:gsub("%s*%b[]%s*$",""):gsub("%s*%b()%s*$","")
+        if n=="" then n=full end
+        if byName[n] then n=n.." #"..tostring(p[FIELD] or p.DeveloperProductId) end
+        byName[n]=p
+        lim[#lim+1]=n
+    else
+        skip[#skip+1]=full
+    end
+end
+table.sort(lim)
+print(("[Snipe] products: %d | limited: %d | skipped: %d | complete: %s"):format(#all,#lim,#skip,tostring(complete)))
+print("[Snipe] skipped: "..table.concat(skip,", "))
 
 local Window=WindUI:CreateWindow({Title="Snipe SAAP",Icon="shopping-cart",Author="auto buy + auto reroll",Folder="SnipeSAAP",Size=UDim2.fromOffset(520,360)})
 genv.SnipeWin=Window
@@ -118,7 +133,7 @@ local Tab=Window:Tab({Title="Snipe",Icon="target"})
 local dd=Tab:Dropdown({
     Title="Limited units",
     Desc="Pick the units to snipe",
-    Values=names,
+    Values=#lim>0 and lim or {"(none)"},
     Value={},
     Multi=true,
     AllowNone=true,
@@ -129,12 +144,7 @@ local tg=Tab:Toggle({
     Title="Auto buy",
     Desc="Keeps trying to buy the selected units",
     Value=false,
-    Callback=function(v)
-        on=v
-        if v and #sel==0 then
-            WindUI:Notify({Title="No units selected",Content="Pick at least one unit in the dropdown.",Duration=4})
-        end
-    end
+    Callback=function(v) on=v end
 })
 
 local Tab2=Window:Tab({Title="Reroll",Icon="refresh-cw"})
@@ -215,11 +225,34 @@ rt=Tab2:Toggle({
     end
 })
 
-local ht=Tab2:Toggle({
-    Title="Auto hop",
-    Desc="Hops to the best-ping server when ping stays above "..MAXPING.."ms",
-    Value=false,
-    Callback=function(v) hop=v end
+Tab2:Button({
+    Title="Hop to Best Ping",
+    Desc="Joins the lowest-ping public server",
+    Callback=function()
+        if hopping then return end
+        hopping=true
+        say("Finding the best-ping server...",15)
+        task.spawn(function()
+            local ok,res=pcall(function()
+                return HS:JSONDecode(get(("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100"):format(game.PlaceId)))
+            end)
+            local b
+            if ok and res and res.data then
+                for _,s in ipairs(res.data) do
+                    if s.id~=game.JobId and s.ping and s.playing<s.maxPlayers-1 and (not b or s.ping<b.ping) then b=s end
+                end
+            end
+            if b then
+                say(("Hopping to a %.0fms server..."):format(b.ping),20)
+                WindUI:Notify({Title="Hop to Best Ping",Content=("Moving to a %.0fms server (yours: %.0fms)."):format(b.ping,pingNow),Duration=6})
+                TP:TeleportToPlaceInstance(game.PlaceId,b.id,LP)
+            else
+                hopping=false
+                say("No server with ping data found",6)
+                WindUI:Notify({Title="Hop to Best Ping",Content="No suitable server found.",Duration=4})
+            end
+        end)
+    end
 })
 
 Tab2:Button({
@@ -240,7 +273,6 @@ cfg:Register("RerollMode",mode)
 cfg:Register("TraitTargets",td)
 cfg:Register("GradeTargets",gd)
 cfg:Register("AutoRoll",rt)
-cfg:Register("AutoHop",ht)
 pcall(function() cfg:Load() end)
 
 if type(dd.Value)=="table" then sel=dd.Value end
@@ -250,10 +282,7 @@ if type(gd.Value)=="table" then M["Grade Roll"].sel=toset(gd.Value) end
 local mv=type(mode.Value)=="table" and (mode.Value.Title or mode.Value[1]) or mode.Value
 if M[mv] then cur=M[mv] end
 if type(rt.Value)=="boolean" then rOn=rt.Value end
-if type(ht.Value)=="boolean" then hop=ht.Value end
 ready=true
-
-WindUI:Notify({Title="Snipe SAAP",Content=#names>0 and (#names.." limited units loaded") or "No limited units found (list empty or blocked)",Duration=4})
 
 task.spawn(function()
     while genv.SnipeRun==run and task.wait(1) do
@@ -267,22 +296,19 @@ task.spawn(function()
         if type(tg.Value)=="boolean" then on=tg.Value end
         if on then
             for _,n in ipairs(sel) do
-                local id=units[n] and units[n][field]
+                local p=byName[n]
+                local id=p and p[FIELD]
                 local t=busy[n]
                 if id and (not t or os.clock()-t>TIMEOUT) then
                     local mine=os.clock()
                     busy[n]=mine
                     task.spawn(function()
-                        local ok,r=pcall(R.InvokeServer,R,id)
+                        local ok,r,r2=pcall(R.InvokeServer,R,id)
                         if busy[n]==mine then busy[n]=nil end
-                        local s=ok and tostring(r) or "error: "..tostring(r)
+                        local s=ok and fmt(r)..(r2~=nil and " | "..fmt(r2) or "") or "error: "..tostring(r)
                         if last[n]~=s then
                             last[n]=s
                             print("[Snipe] "..n.." -> "..s)
-                            if os.clock()-nt>1 then
-                                nt=os.clock()
-                                WindUI:Notify({Title=n,Content=s,Duration=3})
-                            end
                         end
                     end)
                 end
@@ -304,47 +330,15 @@ task.spawn(function()
     end
 end)
 
-local function hopServer(avg)
-    hopping=true
-    local ok,res=pcall(function()
-        return HS:JSONDecode(get(("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100"):format(game.PlaceId)))
-    end)
-    local b
-    if ok and res and res.data then
-        for _,s in ipairs(res.data) do
-            if s.id~=game.JobId and s.ping and s.playing<s.maxPlayers-1 and (not b or s.ping<b.ping) then b=s end
-        end
-    end
-    if b and b.ping<MAXPING then
-        say(("Ping %.0fms. Hopping to a %.0fms server..."):format(avg,b.ping),20)
-        WindUI:Notify({Title="Server hop",Content=("Ping %.0fms. Moving to a %.0fms server."):format(avg,b.ping),Duration=8})
-        TP:TeleportToPlaceInstance(game.PlaceId,b.id,LP)
-    else
-        hopping=false
-        nextTry=os.clock()+30
-        say(b and ("Best server is %.0fms, staying here"):format(b.ping) or "No server list or ping data, retry in 30s",8)
-    end
-end
-
 local tc=TP.TeleportInitFailed:Connect(function()
     hopping=false
-    nextTry=os.clock()+30
-    say("Hop failed, retry in 30s",8)
-    WindUI:Notify({Title="Hop failed",Content="Retrying in 30s.",Duration=4})
+    say("Hop failed",6)
+    WindUI:Notify({Title="Hop failed",Content="The teleport didn't go through. Try again.",Duration=4})
 end)
 
 task.spawn(function()
     while genv.SnipeRun==run and task.wait(1) do
-        local p=ping()
-        pingNow=p
-        ps[#ps+1]=p
-        if #ps>SAMPLES then table.remove(ps,1) end
-        if hop and not hopping and #ps==SAMPLES and os.clock()>nextTry then
-            local s=0
-            for _,v in ipairs(ps) do s+=v end
-            s/=#ps
-            if s>MAXPING then hopServer(s) end
-        end
+        pingNow=ping()
     end
 end)
 
