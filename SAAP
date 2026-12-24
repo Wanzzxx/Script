@@ -19,7 +19,7 @@ local byName,busy,last={},{},{}
 local sel,on={},false
 
 local BEHIND=4
-local rpOn,skOn,abOn,htOn=false,false,false,false
+local autoRaidOn=false
 
 local THREADS,SETTLE=1,0.1
 local W="Waiting for unique ID... (Press Roll Once)"
@@ -280,32 +280,11 @@ Tab2:Button({
 
 local Tab3=Window:Tab({Title="Raid",Icon="swords"})
 
-local rpT=Tab3:Toggle({
-    Title="Auto Replay Raid",
-    Desc="Fires Replay and SetAuto(true) every 1s",
+local arT=Tab3:Toggle({
+    Title="Auto Raid",
+    Desc="Did much likely Everything",
     Value=false,
-    Callback=function(v) rpOn=v end
-})
-
-local skT=Tab3:Toggle({
-    Title="Auto Skip Cutscene",
-    Desc="Fires SkipFilm every 0.1s",
-    Value=false,
-    Callback=function(v) skOn=v end
-})
-
-local abT=Tab3:Toggle({
-    Title="Auto Ability",
-    Desc="Fires slots 1 to 5 every 0.1s",
-    Value=false,
-    Callback=function(v) abOn=v end
-})
-
-local htT=Tab3:Toggle({
-    Title="Auto Hit Enemies",
-    Desc="Taps the screen every 0.1s and teleports behind one enemy at a time",
-    Value=false,
-    Callback=function(v) htOn=v end
+    Callback=function(v) autoRaidOn=v end
 })
 
 local cfg=Window.ConfigManager:CreateConfig("SaveFile1")
@@ -314,10 +293,7 @@ cfg:Register("AutoBuy",tg)
 cfg:Register("TraitTargets",td)
 cfg:Register("GradeTargets",gd)
 cfg:Register("AutoRoll",rt)
-cfg:Register("AutoReplay",rpT)
-cfg:Register("AutoSkip",skT)
-cfg:Register("AutoAbility",abT)
-cfg:Register("AutoHit",htT)
+cfg:Register("AutoRaid",arT)
 pcall(function() cfg:Load() end)
 
 if type(dd.Value)=="table" then sel=dd.Value end
@@ -325,10 +301,7 @@ if type(tg.Value)=="boolean" then on=tg.Value end
 if type(td.Value)=="table" then M["Trait Roll"].sel=toset(td.Value) end
 if type(gd.Value)=="table" then M["Grade Roll"].sel=toset(gd.Value) end
 if type(rt.Value)=="boolean" then rOn=rt.Value end
-if type(rpT.Value)=="boolean" then rpOn=rpT.Value end
-if type(skT.Value)=="boolean" then skOn=skT.Value end
-if type(abT.Value)=="boolean" then abOn=abT.Value end
-if type(htT.Value)=="boolean" then htOn=htT.Value end
+if type(arT.Value)=="boolean" then autoRaidOn=arT.Value end
 ready=true
 
 task.spawn(function()
@@ -469,22 +442,22 @@ local function hitStep()
     end
 end
 
-every(1,"replay",function() return rpOn end,function()
+every(1,"replay",function() return autoRaidOn end,function()
     local e=tower("Replay")
     if e then e:FireServer() end
     local a=tower("SetAuto")
     if a then a:FireServer(true) end
 end)
-every(0.1,"skip",function() return skOn end,function()
+every(0.1,"skip",function() return autoRaidOn end,function()
     local e=tower("SkipFilm")
     if e then e:FireServer() end
 end)
-every(0.1,"ability",function() return abOn end,function()
+every(0.1,"ability",function() return autoRaidOn end,function()
     local e=tower("Ult")
     if e then for s=1,5 do e:FireServer(s) end end
 end)
-every(0.1,"click",function() return htOn end,click)
-every(0.1,"teleport",function() return htOn end,hitStep)
+every(0.1,"click",function() return autoRaidOn end,click)
+every(0.1,"teleport",function() return autoRaidOn end,hitStep)
 
 local tc=TP.TeleportInitFailed:Connect(function()
     hopping=false
