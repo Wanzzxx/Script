@@ -282,7 +282,7 @@ local Tab3=Window:Tab({Title="Raid",Icon="swords"})
 
 local rpT=Tab3:Toggle({
     Title="Auto Replay Raid",
-    Desc="Fires Replay every 1s",
+    Desc="Fires Replay and SetAuto(true) every 1s",
     Value=false,
     Callback=function(v) rpOn=v end
 })
@@ -303,7 +303,7 @@ local abT=Tab3:Toggle({
 
 local htT=Tab3:Toggle({
     Title="Auto Hit Enemies",
-    Desc="Teleports behind the nearest enemy and clicks every 0.1s",
+    Desc="Taps the screen every 0.1s and teleports behind one enemy at a time",
     Value=false,
     Callback=function(v) htOn=v end
 })
@@ -412,10 +412,17 @@ local function tower(n)
     return f and f:FindFirstChild(n)
 end
 
-local function every(d,flag,fn)
+local function every(d,tag,flag,fn)
+    local lastE
     task.spawn(function()
         while genv.SnipeRun==run and task.wait(d) do
-            if flag() then pcall(fn) end
+            if flag() then
+                local ok,e=pcall(fn)
+                if not ok and e~=lastE then
+                    lastE=e
+                    print("[Raid] "..tag.." error: "..tostring(e))
+                end
+            end
         end
     end)
 end
@@ -429,43 +436,55 @@ local function click()
     if not ok and mouse1click then mouse1click() end
 end
 
-local function hitStep()
-    local ch=LP.Character
-    local hrp=ch and ch:FindFirstChild("HumanoidRootPart")
-    local d=workspace:FindFirstChild("DungeonFighters")
-    local folder=d and d:FindFirstChild("Enemies")
-    if not hrp or not folder then return end
-    local best,bd
-    for _,m in ipairs(folder:GetChildren()) do
-        if m:IsA("Model") then
-            local h=m:FindFirstChildOfClass("Humanoid")
-            local r=m.PrimaryPart or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart")
-            if r and not (h and h.Health<=0) then
-                local dist=(r.Position-hrp.Position).Magnitude
-                if not bd or dist<bd then best,bd=r,dist end
-            end
-        end
-    end
-    if best then
-        local pos=(best.CFrame*CFrame.new(0,0,BEHIND)).Position
-        hrp.CFrame=CFrame.lookAt(pos,Vector3.new(best.Position.X,pos.Y,best.Position.Z))
-        click()
+local tgt,hmsg
+local function hlog(s)
+    if hmsg~=s then
+        hmsg=s
+        print("[Hit] "..s)
     end
 end
 
-every(1,function() return rpOn end,function()
+local function hitStep()
+    local ch=LP.Character
+    local hrp=ch and ch:FindFirstChild("HumanoidRootPart")
+    if not hrp then return hlog("no character / HumanoidRootPart") end
+    local d=workspace:FindFirstChild("DungeonFighters")
+    local folder=d and d:FindFirstChild("Enemies")
+    if not folder then return hlog("workspace.DungeonFighters.Enemies not found") end
+    if not (tgt and tgt.Parent==folder) then
+        local best,bd
+        for _,m in ipairs(folder:GetChildren()) do
+            if m:IsA("Model") and m:FindFirstChildWhichIsA("BasePart",true) then
+                local dist=(m:GetPivot().Position-hrp.Position).Magnitude
+                if not bd or dist<bd then best,bd=m,dist end
+            end
+        end
+        tgt=best
+        hlog(tgt and ("target: "..tgt.Name) or "no enemy models")
+    end
+    if tgt then
+        local cf=tgt:GetPivot()
+        local pos=(cf*CFrame.new(0,0,BEHIND)).Position
+        ch:PivotTo(CFrame.lookAt(pos,Vector3.new(cf.Position.X,pos.Y,cf.Position.Z)))
+    end
+end
+
+every(1,"replay",function() return rpOn end,function()
     local e=tower("Replay")
     if e then e:FireServer() end
+    local a=tower("SetAuto")
+    if a then a:FireServer(true) end
 end)
-every(0.1,function() return skOn end,function()
+every(0.1,"skip",function() return skOn end,function()
     local e=tower("SkipFilm")
     if e then e:FireServer() end
 end)
-every(0.1,function() return abOn end,function()
+every(0.1,"ability",function() return abOn end,function()
     local e=tower("Ult")
     if e then for s=1,5 do e:FireServer(s) end end
 end)
-every(0.1,function() return htOn end,hitStep)
+every(0.1,"click",function() return htOn end,click)
+every(0.1,"teleport",function() return htOn end,hitStep)
 
 local tc=TP.TeleportInitFailed:Connect(function()
     hopping=false
