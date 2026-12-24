@@ -18,8 +18,13 @@ local DELAY,FIELD,TIMEOUT=0.1,"ProductId",2
 local byName,busy,last={},{},{}
 local sel,on={},false
 
+local LOBBY=133151378618377
 local BEHIND=4
-local autoRaidOn=false
+local DUNGEON_DELAY=0.2
+local raidOn,dunOn,raidSel,diffSel=false,false,nil,nil
+local recOn,rec,team,teamR,dunBusy=true,{},{},nil,false
+local DIR="WindUI/SnipeSAAP"
+local TEAMFILE=DIR.."/"..LP.Name.."_SetTeam.json"
 
 local THREADS,SETTLE=1,0.1
 local W="Waiting for unique ID... (Press Roll Once)"
@@ -34,12 +39,36 @@ local hold,useReply,misses,sampled,rps,lastRolls=0,true,0,0,0,0
 local byR={}
 for _,v in pairs(M) do byR[v.R]=v end
 
+local function dparty(n)
+    local f=RF:FindFirstChild("DungeonParty")
+    return f and f:FindFirstChild(n)
+end
+teamR=dparty("SetTeam")
+
+pcall(function()
+    if isfile and isfile(TEAMFILE) then
+        local d=HS:JSONDecode(readfile(TEAMFILE))
+        if type(d)=="table" and type(d.team)=="table" then team=d.team end
+    end
+end)
+
 local old
 old=hookmetamethod(game,"__namecall",newcclosure(function(self,...)
     local m=byR[self]
-    if m and getnamecallmethod()=="InvokeServer" and not checkcaller() then
-        local a=...
-        if type(a)=="string" then m.id=a end
+    local isT=recOn and self==teamR
+    if (m or isT) and not checkcaller() then
+        local meth=getnamecallmethod()
+        if meth=="InvokeServer" or meth=="FireServer" then
+            local a=...
+            if m and meth=="InvokeServer" and type(a)=="string" then m.id=a end
+            if isT and type(a)=="table" then
+                local ids={}
+                for _,v in ipairs(a) do
+                    if type(v)=="string" then ids[#ids+1]=v end
+                end
+                rec[#rec+1]={time=os.time(),ids=ids}
+            end
+        end
     end
     return old(self,...)
 end))
@@ -78,6 +107,10 @@ local function toset(v)
     return s
 end
 
+local function norm(v)
+    return type(v)=="table" and (v.Title or v[1]) or v
+end
+
 local function fmt(v,d)
     d=d or 0
     if type(v)~="table" then return tostring(v) end
@@ -91,6 +124,42 @@ end
 local function say(s,d)
     hm=s
     task.delay(d,function() if hm==s then hm=nil end end)
+end
+
+local logged={}
+local function plog(tag,s)
+    if logged[tag]~=s then
+        logged[tag]=s
+        print("["..tag.."] "..s)
+    end
+end
+
+local function saveTeam()
+    pcall(function()
+        if isfolder and not isfolder(DIR) then
+            pcall(makefolder,"WindUI")
+            pcall(makefolder,DIR)
+        end
+        writefile(TEAMFILE,HS:JSONEncode({username=LP.Name,team=team,recording=rec}))
+    end)
+end
+
+local function unitText()
+    local pending=recOn and #rec>0
+    local t=pending and rec[#rec].ids or team
+    if #t==0 then
+        return recOn and "No units captured yet. Change your team in the game, then turn off Record Set Team to confirm it." or "No units captured yet. Turn on Record Set Team and change your team in the game."
+    end
+    local l={}
+    for i,id in ipairs(t) do l[i]="Unit "..i..": "..id end
+    if pending then l[#l+1]="(not confirmed yet: turn off Record Set Team)" end
+    return table.concat(l,"\n")
+end
+
+local function canStart()
+    if recOn and #rec>0 then return false,"Turn off Record Set Team to confirm your new team first." end
+    if #team==0 then return false,"No units captured yet. With Record Set Team on, change your team in the game, then turn it off to confirm." end
+    return true
 end
 
 local all,complete={},false
@@ -188,7 +257,7 @@ local mode=Tab2:Dropdown({
     Values=modes,
     AllowNone=true,
     Callback=function(v)
-        local n=type(v)=="table" and (v.Title or v[1]) or v
+        local n=norm(v)
         cur=type(n)=="string" and M[n] or nil
         if ready then
             stopRoll()
@@ -280,11 +349,71 @@ Tab2:Button({
 
 local Tab3=Window:Tab({Title="Raid",Icon="swords"})
 
+local rdD=Tab3:Dropdown({
+    Title="Select Raid",
+    Desc="Only used in the lobby",
+    Values={"Infinite Train"},
+    AllowNone=true,
+    Callback=function(v) raidSel=norm(v) end
+})
+
+local dfD=Tab3:Dropdown({
+    Title="Select Difficulty",
+    Desc="Only used in the lobby",
+    Values={"Normal","Hard","Nightmare"},
+    AllowNone=true,
+    Callback=function(v) diffSel=norm(v) end
+})
+
+local dnT
+dnT=Tab3:Toggle({
+    Title="Start Dungeon",
+    Desc="Lobby only: opens the raid, sets your team, then starts it (needs a captured team)",
+    Value=false,
+    Callback=function(v)
+        if not v then
+            dunOn=false
+            return
+        end
+        local ok,why=canStart()
+        if not ok then
+            dunOn=false
+            WindUI:Notify({Title="Can't start yet",Content=why,Duration=6})
+            task.defer(function() if dnT then dnT:Set(false) end end)
+            return
+        end
+        dunOn=true
+    end
+})
+
+local pU=Tab3:Paragraph({Title="Your Unit",Desc=unitText()})
+
+local rcT=Tab3:Toggle({
+    Title="Record Set Team",
+    Desc="On by default. Change your team in the game while this is on, then turn it off to confirm and save it",
+    Value=true,
+    Callback=function(v)
+        if v then
+            rec={}
+            recOn=true
+        elseif recOn then
+            recOn=false
+            if #rec>0 then
+                team=rec[#rec].ids
+                saveTeam()
+                WindUI:Notify({Title="Team saved",Content=#team.." units saved to "..LP.Name.."_SetTeam.json",Duration=4})
+            else
+                WindUI:Notify({Title="Nothing recorded",Content="Keeping your previous team.",Duration=4})
+            end
+        end
+    end
+})
+
 local arT=Tab3:Toggle({
     Title="Auto Raid",
-    Desc="Did much likely Everything",
+    Desc="Does Everything",
     Value=false,
-    Callback=function(v) autoRaidOn=v end
+    Callback=function(v) raidOn=v end
 })
 
 local cfg=Window.ConfigManager:CreateConfig("SaveFile1")
@@ -293,6 +422,9 @@ cfg:Register("AutoBuy",tg)
 cfg:Register("TraitTargets",td)
 cfg:Register("GradeTargets",gd)
 cfg:Register("AutoRoll",rt)
+cfg:Register("SelectRaid",rdD)
+cfg:Register("SelectDifficulty",dfD)
+cfg:Register("StartDungeon",dnT)
 cfg:Register("AutoRaid",arT)
 pcall(function() cfg:Load() end)
 
@@ -301,7 +433,14 @@ if type(tg.Value)=="boolean" then on=tg.Value end
 if type(td.Value)=="table" then M["Trait Roll"].sel=toset(td.Value) end
 if type(gd.Value)=="table" then M["Grade Roll"].sel=toset(gd.Value) end
 if type(rt.Value)=="boolean" then rOn=rt.Value end
-if type(arT.Value)=="boolean" then autoRaidOn=arT.Value end
+if type(norm(rdD.Value))=="string" then raidSel=norm(rdD.Value) end
+if type(norm(dfD.Value))=="string" then diffSel=norm(dfD.Value) end
+if type(dnT.Value)=="boolean" then dunOn=dnT.Value end
+if type(arT.Value)=="boolean" then raidOn=arT.Value end
+if dunOn and not canStart() then
+    dunOn=false
+    pcall(function() dnT:Set(false) end)
+end
 ready=true
 
 task.spawn(function()
@@ -409,21 +548,14 @@ local function click()
     if not ok and mouse1click then mouse1click() end
 end
 
-local tgt,hmsg
-local function hlog(s)
-    if hmsg~=s then
-        hmsg=s
-        print("[Hit] "..s)
-    end
-end
-
+local tgt
 local function hitStep()
     local ch=LP.Character
     local hrp=ch and ch:FindFirstChild("HumanoidRootPart")
-    if not hrp then return hlog("no character / HumanoidRootPart") end
+    if not hrp then return plog("Hit","no character / HumanoidRootPart") end
     local d=workspace:FindFirstChild("DungeonFighters")
     local folder=d and d:FindFirstChild("Enemies")
-    if not folder then return hlog("workspace.DungeonFighters.Enemies not found") end
+    if not folder then return plog("Hit","workspace.DungeonFighters.Enemies not found") end
     if not (tgt and tgt.Parent==folder) then
         local best,bd
         for _,m in ipairs(folder:GetChildren()) do
@@ -433,7 +565,7 @@ local function hitStep()
             end
         end
         tgt=best
-        hlog(tgt and ("target: "..tgt.Name) or "no enemy models")
+        plog("Hit",tgt and ("target: "..tgt.Name) or "no enemy models")
     end
     if tgt then
         local cf=tgt:GetPivot()
@@ -442,22 +574,41 @@ local function hitStep()
     end
 end
 
-every(1,"replay",function() return autoRaidOn end,function()
+local function inRaid() return raidOn and game.PlaceId~=LOBBY end
+
+every(1,"replay",inRaid,function()
     local e=tower("Replay")
     if e then e:FireServer() end
     local a=tower("SetAuto")
     if a then a:FireServer(true) end
 end)
-every(0.1,"skip",function() return autoRaidOn end,function()
+every(0.1,"skip",inRaid,function()
     local e=tower("SkipFilm")
     if e then e:FireServer() end
 end)
-every(0.1,"ability",function() return autoRaidOn end,function()
+every(0.1,"ability",inRaid,function()
     local e=tower("Ult")
     if e then for s=1,5 do e:FireServer(s) end end
 end)
-every(0.1,"click",function() return autoRaidOn end,click)
-every(0.1,"teleport",function() return autoRaidOn end,hitStep)
+every(0.1,"click",inRaid,click)
+every(0.1,"teleport",inRaid,hitStep)
+
+every(DUNGEON_DELAY,"dungeon",function() return dunOn and game.PlaceId==LOBBY and not dunBusy end,function()
+    local ok,why=canStart()
+    if not ok then return plog("Dungeon",why) end
+    if not raidSel or not diffSel then return plog("Dungeon","pick a raid and a difficulty first") end
+    local op,st,tm=dparty("Open"),dparty("Start"),dparty("SetTeam")
+    if not op or not st or not tm then return plog("Dungeon","DungeonParty remotes not found") end
+    dunBusy=true
+    local ok2,e=pcall(function()
+        local name=raidSel.." ("..diffSel..")"
+        plog("Dungeon Open",name.." -> "..fmt((op:InvokeServer(name))))
+        plog("Dungeon SetTeam",#team.." units -> "..fmt((tm:InvokeServer(team))))
+        plog("Dungeon Start","-> "..fmt((st:InvokeServer())))
+    end)
+    dunBusy=false
+    if not ok2 then plog("Dungeon","error: "..tostring(e)) end
+end)
 
 local tc=TP.TeleportInitFailed:Connect(function()
     hopping=false
@@ -470,6 +621,7 @@ task.spawn(function()
         pingNow=ping()
         rps=math.max(rolls-lastRolls,0)
         lastRolls=rolls
+        if not teamR then teamR=dparty("SetTeam") end
     end
 end)
 
@@ -504,7 +656,7 @@ hb=RS.Heartbeat:Connect(function()
     elseif not cur then
         s="Select a mode first"
     else
-        local n={}
+    local n={}
         for _,x in ipairs(cur.items) do if cur.sel[x] then n[#n+1]=x end end
         local tn=table.concat(n,", ")
         if rOn then
@@ -517,4 +669,5 @@ hb=RS.Heartbeat:Connect(function()
     end
     put(pS,"s",s)
     put(pI,"i",("Current %s: %s\nRolls: %d (%d/s, %.2fs)\nUnit ID: %s\nPing: %.0fms"):format(cur and cur.noun or "roll",(t~=nil and t~="" and t or "-"),rolls,rps,lag,cur and cur.id or "-",pingNow))
+    put(pU,"u",unitText())
 end)
