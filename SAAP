@@ -17,15 +17,16 @@ local DELAY,FIELD,TIMEOUT=0.1,"ProductId",2
 local byName,busy,last={},{},{}
 local sel,on={},false
 
-local RDELAY=0.1
+local THREADS,SETTLE=1,0.1
 local W="Waiting for unique ID... (Press Roll Once)"
 local M={
-    ["Trait Roll"]={R=RF:WaitForChild("Traits"):WaitForChild("Roll"),ui="TraitsUi",node="CurrentTrait",noun="trait",items={"Lucky","Demon","Cursed","Evolved","Void","Blessed"},sel={}},
-    ["Grade Roll"]={R=RF:WaitForChild("Grades"):WaitForChild("Roll"),ui="GradesUi",node="CurrentGrade",leaf="TraitName",noun="grade",items={"Σ","魔","皇","龍","Ω","∞","神"},alt={["Σ"]="\u{2211}",["Ω"]="\u{2126}"},sel={}},
+    ["Trait Roll"]={R=RF:WaitForChild("Traits"):WaitForChild("Roll"),ui="TraitsUi",node="CurrentTrait",noun="trait",items={"Lucky","Demon","Cursed","Evolved","Void","Blessed","Seraphim","Hellfire","Godslayer"},sel={}},
+    ["Grade Roll"]={R=RF:WaitForChild("Grades"):WaitForChild("Roll"),ui="GradesUi",node="CurrentGrade",leaf="TraitName",noun="grade",items={"Ψ","❖","Σ","魔","皇","龍","Ω","∞","神"},alt={["Σ"]="\u{2211}",["Ω"]="\u{2126}"},sel={}},
 }
 local modes={"Trait Roll","Grade Roll"}
-local cur,rOn,rolls,msg,lag,pingNow=M[modes[1]],false,0,nil,0,0
+local cur,rOn,rolls,msg,lag,pingNow=nil,false,0,nil,0,0
 local hopping,hm,ready=false,nil,false
+local hold,useReply,misses,sampled,rps,lastRolls=0,true,0,0,0,0
 local byR={}
 for _,v in pairs(M) do byR[v.R]=v end
 
@@ -167,24 +168,31 @@ local function stopRoll()
         if rt then rt:Set(false) end
     end
 end
+local function onHit(h)
+    if not rOn or not cur then return end
+    msg="Got "..h.." after "..rolls.." rolls!"
+    WindUI:Notify({Title="Got "..h.."!",Content="After "..rolls.." "..cur.noun.." rolls",Duration=6})
+    stopRoll()
+end
 
-local pS=Tab2:Paragraph({Title="Status",Desc=W})
+local pS=Tab2:Paragraph({Title="Status",Desc="Select a mode first"})
 local pI=Tab2:Paragraph({Title="Live",Desc="-"})
 
 local mode=Tab2:Dropdown({
     Title="Mode",
     Desc="Trait Roll or Grade Roll (opens the game's UI for that mode)",
     Values=modes,
-    Value=modes[1],
+    AllowNone=true,
     Callback=function(v)
         local n=type(v)=="table" and (v.Title or v[1]) or v
-        if not M[n] then return end
-        cur=M[n]
+        cur=type(n)=="string" and M[n] or nil
         if ready then
             stopRoll()
             rolls=0 msg=nil lag=0
-            local u=LP.PlayerGui:FindFirstChild(cur.ui)
-            if u then u.Enabled=true end
+            if cur then
+                local u=LP.PlayerGui:FindFirstChild(cur.ui)
+                if u then u.Enabled=true end
+            end
         end
     end
 })
@@ -211,11 +219,11 @@ local gd=Tab2:Dropdown({
 
 rt=Tab2:Toggle({
     Title="Auto roll",
-    Desc="Rolls every "..RDELAY.."s and stops when a target shows up",
+    Desc="Rolls as fast as the server answers and stops when a target shows up",
     Value=false,
     Callback=function(v)
-        if v and not next(cur.sel) then
-            WindUI:Notify({Title="No targets selected",Content="Pick at least one "..cur.noun.." first.",Duration=4})
+        if v and not (cur and next(cur.sel)) then
+            WindUI:Notify({Title=cur and "No targets selected" or "No mode selected",Content=cur and ("Pick at least one "..cur.noun.." first.") or "Pick Trait Roll or Grade Roll in the Mode dropdown first.",Duration=4})
             rOn=false
             task.defer(function() rt:Set(false) end)
             return
@@ -269,7 +277,6 @@ Tab2:Button({
 local cfg=Window.ConfigManager:CreateConfig("SaveFile1")
 cfg:Register("Units",dd)
 cfg:Register("AutoBuy",tg)
-cfg:Register("RerollMode",mode)
 cfg:Register("TraitTargets",td)
 cfg:Register("GradeTargets",gd)
 cfg:Register("AutoRoll",rt)
@@ -279,8 +286,6 @@ if type(dd.Value)=="table" then sel=dd.Value end
 if type(tg.Value)=="boolean" then on=tg.Value end
 if type(td.Value)=="table" then M["Trait Roll"].sel=toset(td.Value) end
 if type(gd.Value)=="table" then M["Grade Roll"].sel=toset(gd.Value) end
-local mv=type(mode.Value)=="table" and (mode.Value.Title or mode.Value[1]) or mode.Value
-if M[mv] then cur=M[mv] end
 if type(rt.Value)=="boolean" then rOn=rt.Value end
 ready=true
 
@@ -317,18 +322,48 @@ task.spawn(function()
     end
 end)
 
-task.spawn(function()
-    while genv.SnipeRun==run and task.wait(RDELAY) do
+local function worker()
+    while genv.SnipeRun==run do
         local c=cur
-        local t=read(c)
-        if rOn and not hopping and c.id and t and next(c.sel) and not hit(t,c) then
+        local before=c and rOn and not hopping and c.id and next(c.sel) and os.clock()>hold and read(c)
+        if before and not hit(before,c) then
             local s=os.clock()
-            pcall(c.R.InvokeServer,c.R,c.id)
+            local ok,r,r2=pcall(c.R.InvokeServer,c.R,c.id)
             lag=os.clock()-s
             if cur==c then rolls+=1 end
+            local rh=false
+            if ok then
+                local rep=fmt(r)..(r2~=nil and " "..fmt(r2) or "")
+                if sampled<3 then
+                    sampled+=1
+                    print("[Roll] reply: "..rep)
+                end
+                if useReply and hit(rep,c) then
+                    rh=true
+                    hold=os.clock()+0.4
+                end
+            else
+                task.wait(0.1)
+            end
+            local w=os.clock()
+            repeat task.wait() until os.clock()-w>SETTLE or read(c)~=before or not rOn or genv.SnipeRun~=run
+            local t=read(c)
+            local h=t and hit(t,c)
+            if h then
+                onHit(h)
+            elseif rh then
+                misses+=1
+                if misses>=5 then
+                    useReply=false
+                    print("[Roll] reply check turned off (it never matched the screen)")
+                end
+            end
+        else
+            task.wait()
         end
     end
-end)
+end
+for _=1,THREADS do task.spawn(worker) end
 
 local tc=TP.TeleportInitFailed:Connect(function()
     hopping=false
@@ -339,6 +374,8 @@ end)
 task.spawn(function()
     while genv.SnipeRun==run and task.wait(1) do
         pingNow=ping()
+        rps=math.max(rolls-lastRolls,0)
+        lastRolls=rolls
     end
 end)
 
@@ -357,33 +394,35 @@ hb=RS.Heartbeat:Connect(function()
         tc:Disconnect()
         return
     end
-    local t=read(cur)
+    local t=cur and read(cur)
     local h=rOn and t and hit(t,cur)
-    if h then
-        msg="Got "..h.." after "..rolls.." rolls!"
-        WindUI:Notify({Title="Got "..h.."!",Content="After "..rolls.." "..cur.noun.." rolls",Duration=6})
-        stopRoll()
-    end
-    if rOn and not next(cur.sel) then stopRoll() end
+    if h then onHit(h) end
+    if rOn and not (cur and next(cur.sel)) then stopRoll() end
     for _,m in pairs(M) do
         if m.id~=m.seen then
             m.seen=m.id
             if m.id then WindUI:Notify({Title="ID captured",Content=m.noun.." roll ready ("..m.id:sub(1,8)..")",Duration=3}) end
         end
     end
-    local n={}
-    for _,x in ipairs(cur.items) do if cur.sel[x] then n[#n+1]=x end end
-    local tn=table.concat(n,", ")
     local s
     if hm then
         s=hm
-    elseif rOn then
-        s=not cur.id and W or t and "Rolling... stops at "..tn or "Waiting for "..cur.noun.." UI..."
-    elseif msg then
-        s=cur.id and msg or msg.."\n"..W
+    elseif not cur then
+        s="Select a mode first"
     else
-        s=not cur.id and W or not next(cur.sel) and "Select target "..cur.noun.."s first" or "Ready to roll"
+        local n={}
+        for _,x in ipairs(cur.items) do if cur.sel[x] then n[#n+1]=x end end
+        local tn=table.concat(n,", ")
+        if rOn then
+            s=not cur.id and W or t and "Rolling... stops at "..tn or "Waiting for "..cur.noun.." UI..."
+        elseif msg then
+            s=cur.id and msg or msg.."\n"..W
+        else
+            s=not cur.id and W or not next(cur.sel) and "Select target "..cur.noun.."s first" or "Ready to roll"
+        end
     end
     put(pS,"s",s)
-    put(pI,"i",("Current %s: %s\nRolls: %d (%.2fs)\nUnit ID: %s\nPing: %.0fms"):format(cur.noun,(t~=nil and t~="" and t or "-"),rolls,lag,cur.id or "-",pingNow))
+    put(pI,"i",("Current %s: %s\nRolls: %d (%d/s, %.2fs)\nUnit ID: %s\nPing: %.0fms"):format(cur and cur.noun or "roll",(t~=nil and t~="" and t or "-"),rolls,rps,lag,cur and cur.id or "-",pingNow))
 end)
+
+-- We Saiyans have no limits
