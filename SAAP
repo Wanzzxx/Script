@@ -9,7 +9,9 @@ local RS=game:GetService("RunService")
 local HS=game:GetService("HttpService")
 local TP=game:GetService("TeleportService")
 local Stats=game:GetService("Stats")
-local VIM=game:GetService("VirtualInputManager")
+local VU=game:GetService("VirtualUser")
+local GS=game:GetService("GuiService")
+local CG=game:GetService("CoreGui")
 local LP=game.Players.LocalPlayer
 local RF=game:GetService("ReplicatedStorage"):WaitForChild("Remotes")
 local R=RF:WaitForChild("Monetization"):WaitForChild("BuyWithSeal")
@@ -19,10 +21,12 @@ local byName,busy,last={},{},{}
 local sel,on={},false
 
 local LOBBY=133151378618377
+local RELOAD=""
 local BEHIND=4
 local DUNGEON_DELAY=0.2
 local raidOn,dunOn,raidSel,diffSel=false,false,nil,nil
 local recOn,rec,team,teamR,dunBusy=true,{},{},nil,false
+local rejoinOn,rejoining=true,false
 local DIR="WindUI/SnipeSAAP"
 local TEAMFILE=DIR.."/"..LP.Name.."_SetTeam.json"
 
@@ -416,6 +420,13 @@ local arT=Tab3:Toggle({
     Callback=function(v) raidOn=v end
 })
 
+local rjT=Tab3:Toggle({
+    Title="Auto Rejoin",
+    Desc="Rejoins the lobby if you get kicked or disconnected, retrying until it works",
+    Value=true,
+    Callback=function(v) rejoinOn=v end
+})
+
 local cfg=Window.ConfigManager:CreateConfig("SaveFile1")
 cfg:Register("Units",dd)
 cfg:Register("AutoBuy",tg)
@@ -426,6 +437,7 @@ cfg:Register("SelectRaid",rdD)
 cfg:Register("SelectDifficulty",dfD)
 cfg:Register("StartDungeon",dnT)
 cfg:Register("AutoRaid",arT)
+cfg:Register("AutoRejoin",rjT)
 pcall(function() cfg:Load() end)
 
 if type(dd.Value)=="table" then sel=dd.Value end
@@ -437,6 +449,7 @@ if type(norm(rdD.Value))=="string" then raidSel=norm(rdD.Value) end
 if type(norm(dfD.Value))=="string" then diffSel=norm(dfD.Value) end
 if type(dnT.Value)=="boolean" then dunOn=dnT.Value end
 if type(arT.Value)=="boolean" then raidOn=arT.Value end
+if type(rjT.Value)=="boolean" then rejoinOn=rjT.Value end
 if dunOn and not canStart() then
     dunOn=false
     pcall(function() dnT:Set(false) end)
@@ -540,12 +553,9 @@ local function every(d,tag,flag,fn)
 end
 
 local function click()
-    local c=workspace.CurrentCamera.ViewportSize/2
-    local ok=pcall(function()
-        VIM:SendMouseButtonEvent(c.X,c.Y,0,true,game,0)
-        VIM:SendMouseButtonEvent(c.X,c.Y,0,false,game,0)
-    end)
-    if not ok and mouse1click then mouse1click() end
+    local cam=workspace.CurrentCamera
+    VU:Button1Down(Vector2.new(0,0),cam.CFrame)
+    VU:Button1Up(Vector2.new(0,0),cam.CFrame)
 end
 
 local tgt
@@ -610,7 +620,39 @@ every(DUNGEON_DELAY,"dungeon",function() return dunOn and game.PlaceId==LOBBY an
     if not ok2 then plog("Dungeon","error: "..tostring(e)) end
 end)
 
+local function errorShown()
+    local ok,m=pcall(function() return GS:GetErrorMessage() end)
+    if ok and type(m)=="string" and m~="" then return true end
+    local ok2,f=pcall(function()
+        local g=CG:FindFirstChild("RobloxPromptGui")
+        local o=g and g:FindFirstChild("promptOverlay")
+        return o and o:FindFirstChild("ErrorPrompt")~=nil
+    end)
+    return ok2 and f==true
+end
+
+task.spawn(function()
+    while genv.SnipeRun==run and task.wait(1) do
+        if rejoinOn and not rejoining and errorShown() then
+            rejoining=true
+            plog("Rejoin","kicked or disconnected, rejoining the lobby until it works")
+            WindUI:Notify({Title="Auto Rejoin",Content="Kicked or disconnected. Rejoining the lobby...",Duration=5})
+            if RELOAD~="" and queue_on_teleport then
+                queue_on_teleport(('loadstring(game:HttpGet("%s"))()'):format(RELOAD))
+            end
+            task.spawn(function()
+                while genv.SnipeRun==run and rejoinOn do
+                    pcall(function() TP:Teleport(LOBBY,LP) end)
+                    task.wait(4)
+                end
+                rejoining=false
+            end)
+        end
+    end
+end)
+
 local tc=TP.TeleportInitFailed:Connect(function()
+    if rejoining then return plog("Rejoin","teleport failed, retrying") end
     hopping=false
     say("Hop failed",6)
     WindUI:Notify({Title="Hop failed",Content="The teleport didn't go through. Try again.",Duration=4})
@@ -656,7 +698,7 @@ hb=RS.Heartbeat:Connect(function()
     elseif not cur then
         s="Select a mode first"
     else
-    local n={}
+        local n={}
         for _,x in ipairs(cur.items) do if cur.sel[x] then n[#n+1]=x end end
         local tn=table.concat(n,", ")
         if rOn then
