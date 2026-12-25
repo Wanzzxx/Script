@@ -25,7 +25,7 @@ local RELOAD=""
 local BEHIND=4
 local DUNGEON_DELAY=0.2
 local raidOn,dunOn,raidSel,diffSel=false,false,nil,nil
-local recOn,rec,team,teamR,dunBusy=true,{},{},nil,false
+local rec,team,teamR,dunBusy,pendTeam={},{},nil,false,nil
 local rejoinOn,rejoining=true,false
 local DIR="WindUI/SnipeSAAP"
 local TEAMFILE=DIR.."/"..LP.Name.."_SetTeam.json"
@@ -59,7 +59,7 @@ end)
 local old
 old=hookmetamethod(game,"__namecall",newcclosure(function(self,...)
     local m=byR[self]
-    local isT=recOn and self==teamR
+    local isT=self==teamR
     if (m or isT) and not checkcaller() then
         local meth=getnamecallmethod()
         if meth=="InvokeServer" or meth=="FireServer" then
@@ -70,7 +70,7 @@ old=hookmetamethod(game,"__namecall",newcclosure(function(self,...)
                 for _,v in ipairs(a) do
                     if type(v)=="string" then ids[#ids+1]=v end
                 end
-                rec[#rec+1]={time=os.time(),ids=ids}
+                pendTeam=ids
             end
         end
     end
@@ -115,6 +115,14 @@ local function norm(v)
     return type(v)=="table" and (v.Title or v[1]) or v
 end
 
+local function same(a,b)
+    if #a~=#b then return false end
+    for i=1,#a do
+        if a[i]~=b[i] then return false end
+    end
+    return true
+end
+
 local function fmt(v,d)
     d=d or 0
     if type(v)~="table" then return tostring(v) end
@@ -149,20 +157,14 @@ local function saveTeam()
 end
 
 local function unitText()
-    local pending=recOn and #rec>0
-    local t=pending and rec[#rec].ids or team
-    if #t==0 then
-        return recOn and "No units captured yet. Change your team in the game, then turn off Record Set Team to confirm it." or "No units captured yet. Turn on Record Set Team and change your team in the game."
-    end
+    if #team==0 then return "No units captured yet. Change your team in the game and it will be captured and saved automatically." end
     local l={}
-    for i,id in ipairs(t) do l[i]="Unit "..i..": "..id end
-    if pending then l[#l+1]="(not confirmed yet: turn off Record Set Team)" end
+    for i,id in ipairs(team) do l[i]="Unit "..i..": "..id end
     return table.concat(l,"\n")
 end
 
 local function canStart()
-    if recOn and #rec>0 then return false,"Turn off Record Set Team to confirm your new team first." end
-    if #team==0 then return false,"No units captured yet. With Record Set Team on, change your team in the game, then turn it off to confirm." end
+    if #team==0 then return false,"No units captured yet. Change your team in the game once so it can be captured." end
     return true
 end
 
@@ -391,27 +393,6 @@ dnT=Tab3:Toggle({
 })
 
 local pU=Tab3:Paragraph({Title="Your Unit",Desc=unitText()})
-
-local rcT=Tab3:Toggle({
-    Title="Record Set Team",
-    Desc="On by default. Change your team in the game while this is on, then turn it off to confirm and save it",
-    Value=true,
-    Callback=function(v)
-        if v then
-            rec={}
-            recOn=true
-        elseif recOn then
-            recOn=false
-            if #rec>0 then
-                team=rec[#rec].ids
-                saveTeam()
-                WindUI:Notify({Title="Team saved",Content=#team.." units saved to "..LP.Name.."_SetTeam.json",Duration=4})
-            else
-                WindUI:Notify({Title="Nothing recorded",Content="Keeping your previous team.",Duration=4})
-            end
-        end
-    end
-})
 
 local arT=Tab3:Toggle({
     Title="Auto Raid",
@@ -682,6 +663,17 @@ hb=RS.Heartbeat:Connect(function()
         tc:Disconnect()
         return
     end
+    local nt=pendTeam
+    if nt then
+        pendTeam=nil
+        if not same(nt,team) then
+            team=nt
+            rec[#rec+1]={time=os.time(),ids=nt}
+            if #rec>50 then table.remove(rec,1) end
+            saveTeam()
+            WindUI:Notify({Title="Team updated",Content=#team.." units saved to "..LP.Name.."_SetTeam.json",Duration=3})
+        end
+    end
     local t=cur and read(cur)
     local h=rOn and t and hit(t,cur)
     if h then onHit(h) end
@@ -713,3 +705,5 @@ hb=RS.Heartbeat:Connect(function()
     put(pI,"i",("Current %s: %s\nRolls: %d (%d/s, %.2fs)\nUnit ID: %s\nPing: %.0fms"):format(cur and cur.noun or "roll",(t~=nil and t~="" and t or "-"),rolls,rps,lag,cur and cur.id or "-",pingNow))
     put(pU,"u",unitText())
 end)
+
+-- Ou shii
