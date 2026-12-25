@@ -9,7 +9,7 @@ local RS=game:GetService("RunService")
 local HS=game:GetService("HttpService")
 local TP=game:GetService("TeleportService")
 local Stats=game:GetService("Stats")
-local VU=game:GetService("VirtualUser")
+local VIM=game:GetService("VirtualInputManager")
 local GS=game:GetService("GuiService")
 local CG=game:GetService("CoreGui")
 local LP=game.Players.LocalPlayer
@@ -23,6 +23,7 @@ local sel,on={},false
 local LOBBY=133151378618377
 local RELOAD=""
 local BEHIND=4
+local CLICK_X,CLICK_Y=0.3,0.25
 local DUNGEON_DELAY=0.2
 local raidOn,dunOn,raidSel,diffSel=false,false,nil,nil
 local rec,team,teamR,dunBusy,pendTeam={},{},nil,false,nil
@@ -534,9 +535,13 @@ local function every(d,tag,flag,fn)
 end
 
 local function click()
-    local cam=workspace.CurrentCamera
-    VU:Button1Down(Vector2.new(0,0),cam.CFrame)
-    VU:Button1Up(Vector2.new(0,0),cam.CFrame)
+    local v=workspace.CurrentCamera.ViewportSize
+    local x,y=v.X*CLICK_X,v.Y*CLICK_Y
+    local ok=pcall(function()
+        VIM:SendMouseButtonEvent(x,y,0,true,game,0)
+        VIM:SendMouseButtonEvent(x,y,0,false,game,0)
+    end)
+    if not ok and mouse1click then mouse1click() end
 end
 
 local tgt
@@ -705,5 +710,3 @@ hb=RS.Heartbeat:Connect(function()
     put(pI,"i",("Current %s: %s\nRolls: %d (%d/s, %.2fs)\nUnit ID: %s\nPing: %.0fms"):format(cur and cur.noun or "roll",(t~=nil and t~="" and t or "-"),rolls,rps,lag,cur and cur.id or "-",pingNow))
     put(pU,"u",unitText())
 end)
-
--- Ou shii
