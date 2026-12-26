@@ -24,9 +24,9 @@ local sel,on={},false
 local LOBBY=133151378618377
 local RELOAD=""
 local BEHIND=4
-local CLICK_X,CLICK_Y=0.7,0.4
+local CLICK_X,CLICK_Y=0.9,0.5
 local DUNGEON_DELAY=0.2
-local START_SPAM=1
+local START_SPAM=3
 local MAPS={"Double Dungeons","Infinity Castle","Valley Of The End","Ghoul's Playground"}
 local DMAPS={}
 for _,n in ipairs(MAPS) do DMAPS[n]=true end
@@ -848,4 +848,4 @@ hb=RS.Heartbeat:Connect(function()
     put(pD,"d",unitText(dteam,"dungeon"))
 end)
 
--- 1
+-- 2
