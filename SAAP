@@ -24,10 +24,10 @@ local sel,on={},false
 local LOBBY=133151378618377
 local RELOAD=""
 local BEHIND=4
-local CLICK_X,CLICK_Y=1.0,0.5
+local CLICK_X,CLICK_Y=1.0,0.4
 local DUNGEON_DELAY=0.2
-local START_SPAM=3
-local MAPS={"Double Dungeons","Infinity Castle","Valley of The End","Ghoul's Playground"}
+local START_SPAM=1
+local MAPS={"Double Dungeons","Infinity Castle","Valley Of The End","Ghoul's Playground"}
 local DMAPS={}
 for _,n in ipairs(MAPS) do DMAPS[n]=true end
 
@@ -610,13 +610,25 @@ local function click()
         VIM:SendMouseButtonEvent(x,y,0,true,game,0)
         VIM:SendMouseButtonEvent(x,y,0,false,game,0)
     end)
-    if not ok and mouse1click then mouse1click() end
+    if not ok then
+        if mouse1click then mouse1click() else plog("Click","VirtualInputManager mouse click failed") end
+    end
 end
 
-local function clickVU()
-    local cam=workspace.CurrentCamera
-    VU:Button1Down(Vector2.new(0,0),cam.CFrame)
-    VU:Button1Up(Vector2.new(0,0),cam.CFrame)
+local function tap()
+    local v=workspace.CurrentCamera.ViewportSize
+    local x,y=v.X*CLICK_X,v.Y*CLICK_Y
+    local ok=pcall(function()
+        VIM:SendTouchEvent(99,0,x,y)
+        task.wait(0.03)
+        VIM:SendTouchEvent(99,2,x,y)
+    end)
+    if not ok then
+        plog("Tap","touch event unavailable, using VirtualUser")
+        local cam=workspace.CurrentCamera
+        VU:Button1Down(Vector2.new(0,0),cam.CFrame)
+        VU:Button1Up(Vector2.new(0,0),cam.CFrame)
+    end
 end
 
 local tgt
@@ -669,7 +681,7 @@ every(0.1,"dungeon ability",inDun,function()
     local e=tower("Ult")
     if e then for s=1,5 do e:FireServer(s) end end
 end)
-every(1,"dungeon click",inDun,clickVU)
+every(1,"dungeon tap",inDun,tap)
 
 every(DUNGEON_DELAY,"raid join",function() return joinRaidOn and not conflict() and game.PlaceId==LOBBY and not jrBusy end,function()
     local ok,why=canStartR()
@@ -819,7 +831,7 @@ hb=RS.Heartbeat:Connect(function()
     elseif not cur then
         s="Select a mode first"
     else
-        local n={}
+    local n={}
         for _,x in ipairs(cur.items) do if cur.sel[x] then n[#n+1]=x end end
         local tn=table.concat(n,", ")
         if rOn then
