@@ -10,6 +10,7 @@ local HS=game:GetService("HttpService")
 local TP=game:GetService("TeleportService")
 local Stats=game:GetService("Stats")
 local VIM=game:GetService("VirtualInputManager")
+local VU=game:GetService("VirtualUser")
 local GS=game:GetService("GuiService")
 local CG=game:GetService("CoreGui")
 local LP=game.Players.LocalPlayer
@@ -23,13 +24,21 @@ local sel,on={},false
 local LOBBY=133151378618377
 local RELOAD=""
 local BEHIND=4
-local CLICK_X,CLICK_Y=0.5,0.4
+local CLICK_X,CLICK_Y=1.0,0.5
 local DUNGEON_DELAY=0.2
-local raidOn,dunOn,raidSel,diffSel=false,false,nil,nil
-local rec,team,teamR,dunBusy,pendTeam={},{},nil,false,nil
-local rejoinOn,rejoining=true,false
+local START_SPAM=3
+local MAPS={"Double Dungeons","Infinity Castle","Valley of The End","Ghoul's Playground"}
+local DMAPS={}
+for _,n in ipairs(MAPS) do DMAPS[n]=true end
+
+local raidOn,joinRaidOn,raidSel,diffSel=false,false,nil,nil
+local joinDunOn,autoDunOn,mapSel=false,false,nil
+local rec,team,drec,dteam={},{},{},{}
+local teamR,openR,pendTeam,pendKind,lastKind=nil,nil,nil,nil,nil
+local jrBusy,jdBusy,rejoining,wasConflict=false,false,false,false
 local DIR="WindUI/SnipeSAAP"
 local TEAMFILE=DIR.."/"..LP.Name.."_SetTeam.json"
+local DTEAMFILE=DIR.."/"..LP.Name.."_SetTeamDungeon.json"
 
 local THREADS,SETTLE=1,0.1
 local W="Waiting for unique ID... (Press Roll Once)"
@@ -49,28 +58,38 @@ local function dparty(n)
     return f and f:FindFirstChild(n)
 end
 teamR=dparty("SetTeam")
+openR=dparty("Open")
 
-pcall(function()
-    if isfile and isfile(TEAMFILE) then
-        local d=HS:JSONDecode(readfile(TEAMFILE))
-        if type(d)=="table" and type(d.team)=="table" then team=d.team end
-    end
-end)
+local function loadTeam(file)
+    local out={}
+    pcall(function()
+        if isfile and isfile(file) then
+            local d=HS:JSONDecode(readfile(file))
+            if type(d)=="table" and type(d.team)=="table" then out=d.team end
+        end
+    end)
+    return out
+end
+team=loadTeam(TEAMFILE)
+dteam=loadTeam(DTEAMFILE)
 
 local old
 old=hookmetamethod(game,"__namecall",newcclosure(function(self,...)
     local m=byR[self]
     local isT=self==teamR
-    if (m or isT) and not checkcaller() then
+    local isO=self==openR
+    if (m or isT or isO) and not checkcaller() then
         local meth=getnamecallmethod()
         if meth=="InvokeServer" or meth=="FireServer" then
             local a=...
             if m and meth=="InvokeServer" and type(a)=="string" then m.id=a end
+            if isO and type(a)=="string" then lastKind=DMAPS[a] and "dungeon" or "raid" end
             if isT and type(a)=="table" then
                 local ids={}
                 for _,v in ipairs(a) do
                     if type(v)=="string" then ids[#ids+1]=v end
                 end
+                pendKind=lastKind or (#ids>=5 and "dungeon" or "raid")
                 pendTeam=ids
             end
         end
@@ -147,26 +166,35 @@ local function plog(tag,s)
     end
 end
 
-local function saveTeam()
+local function saveTeam(file,t,r)
     pcall(function()
         if isfolder and not isfolder(DIR) then
             pcall(makefolder,"WindUI")
             pcall(makefolder,DIR)
         end
-        writefile(TEAMFILE,HS:JSONEncode({username=LP.Name,team=team,recording=rec}))
+        writefile(file,HS:JSONEncode({username=LP.Name,team=t,recording=r}))
     end)
 end
 
-local function unitText()
-    if #team==0 then return "No units captured yet. Change your team in the game and it will be captured and saved automatically." end
+local function unitText(t,what)
+    if #t==0 then return "No units captured yet. Change your "..what.." team in the game and it will be captured and saved automatically." end
     local l={}
-    for i,id in ipairs(team) do l[i]="Unit "..i..": "..id end
+    for i,id in ipairs(t) do l[i]="Unit "..i..": "..id end
     return table.concat(l,"\n")
 end
 
-local function canStart()
-    if #team==0 then return false,"No units captured yet. Change your team in the game once so it can be captured." end
+local function canStartR()
+    if #team==0 then return false,"No raid units captured yet. Change your raid team in the game once so it can be captured." end
     return true
+end
+
+local function canStartD()
+    if #dteam==0 then return false,"No dungeon units captured yet. Change your dungeon team in the game once so it can be captured." end
+    return true
+end
+
+local function conflict()
+    return (joinRaidOn or raidOn) and (joinDunOn or autoDunOn)
 end
 
 local all,complete={},false
@@ -205,7 +233,7 @@ table.sort(lim)
 print(("[Snipe] products: %d | limited: %d | skipped: %d | complete: %s"):format(#all,#lim,#skip,tostring(complete)))
 print("[Snipe] skipped: "..table.concat(skip,", "))
 
-local Window=WindUI:CreateWindow({Title="Snipe SAAP",Icon="shopping-cart",Author="auto buy + reroll + raid",Folder="SnipeSAAP",Size=UDim2.fromOffset(520,360)})
+local Window=WindUI:CreateWindow({Title="Snipe SAAP",Icon="shopping-cart",Author="auto buy + reroll + raid + dungeon",Folder="SnipeSAAP",Size=UDim2.fromOffset(520,360)})
 genv.SnipeWin=Window
 pcall(function() Window:OnDestroy(function() genv.SnipeRun=run+1 end) end)
 
@@ -372,28 +400,28 @@ local dfD=Tab3:Dropdown({
     Callback=function(v) diffSel=norm(v) end
 })
 
-local dnT
-dnT=Tab3:Toggle({
-    Title="Start Dungeon",
+local jrT
+jrT=Tab3:Toggle({
+    Title="Auto Join Raid",
     Desc="Lobby only: opens the raid, sets your team, then starts it (needs a captured team)",
     Value=false,
     Callback=function(v)
         if not v then
-            dunOn=false
+            joinRaidOn=false
             return
         end
-        local ok,why=canStart()
+        local ok,why=canStartR()
         if not ok then
-            dunOn=false
+            joinRaidOn=false
             WindUI:Notify({Title="Can't start yet",Content=why,Duration=6})
-            task.defer(function() if dnT then dnT:Set(false) end end)
+            task.defer(function() if jrT then jrT:Set(false) end end)
             return
         end
-        dunOn=true
+        joinRaidOn=true
     end
 })
 
-local pU=Tab3:Paragraph({Title="Your Unit",Desc=unitText()})
+local pU=Tab3:Paragraph({Title="Your Unit",Desc=unitText(team,"raid")})
 
 local arT=Tab3:Toggle({
     Title="Auto Raid",
@@ -402,11 +430,44 @@ local arT=Tab3:Toggle({
     Callback=function(v) raidOn=v end
 })
 
-local rjT=Tab3:Toggle({
-    Title="Auto Rejoin",
-    Desc="Rejoins the lobby if you get kicked or disconnected, retrying until it works",
-    Value=true,
-    Callback=function(v) rejoinOn=v end
+local Tab4=Window:Tab({Title="Dungeon",Icon="castle"})
+
+local mpD=Tab4:Dropdown({
+    Title="Select Map",
+    Desc="Only used in the lobby",
+    Values=MAPS,
+    AllowNone=true,
+    Callback=function(v) mapSel=norm(v) end
+})
+
+local jdT
+jdT=Tab4:Toggle({
+    Title="Join Dungeon",
+    Desc="Lobby only: opens the map, sets your team, then spams Start (needs a captured team)",
+    Value=false,
+    Callback=function(v)
+        if not v then
+            joinDunOn=false
+            return
+        end
+        local ok,why=canStartD()
+        if not ok then
+            joinDunOn=false
+            WindUI:Notify({Title="Can't start yet",Content=why,Duration=6})
+            task.defer(function() if jdT then jdT:Set(false) end end)
+            return
+        end
+        joinDunOn=true
+    end
+})
+
+local pD=Tab4:Paragraph({Title="Your Unit ID:",Desc=unitText(dteam,"dungeon")})
+
+local adT=Tab4:Toggle({
+    Title="Auto Dungeon",
+    Desc="Does Everything",
+    Value=false,
+    Callback=function(v) autoDunOn=v end
 })
 
 local cfg=Window.ConfigManager:CreateConfig("SaveFile1")
@@ -417,9 +478,11 @@ cfg:Register("GradeTargets",gd)
 cfg:Register("AutoRoll",rt)
 cfg:Register("SelectRaid",rdD)
 cfg:Register("SelectDifficulty",dfD)
-cfg:Register("StartDungeon",dnT)
+cfg:Register("StartDungeon",jrT)
 cfg:Register("AutoRaid",arT)
-cfg:Register("AutoRejoin",rjT)
+cfg:Register("SelectMap",mpD)
+cfg:Register("JoinDungeon",jdT)
+cfg:Register("AutoDungeon",adT)
 pcall(function() cfg:Load() end)
 
 if type(dd.Value)=="table" then sel=dd.Value end
@@ -429,12 +492,18 @@ if type(gd.Value)=="table" then M["Grade Roll"].sel=toset(gd.Value) end
 if type(rt.Value)=="boolean" then rOn=rt.Value end
 if type(norm(rdD.Value))=="string" then raidSel=norm(rdD.Value) end
 if type(norm(dfD.Value))=="string" then diffSel=norm(dfD.Value) end
-if type(dnT.Value)=="boolean" then dunOn=dnT.Value end
+if type(jrT.Value)=="boolean" then joinRaidOn=jrT.Value end
 if type(arT.Value)=="boolean" then raidOn=arT.Value end
-if type(rjT.Value)=="boolean" then rejoinOn=rjT.Value end
-if dunOn and not canStart() then
-    dunOn=false
-    pcall(function() dnT:Set(false) end)
+if type(norm(mpD.Value))=="string" then mapSel=norm(mpD.Value) end
+if type(jdT.Value)=="boolean" then joinDunOn=jdT.Value end
+if type(adT.Value)=="boolean" then autoDunOn=adT.Value end
+if joinRaidOn and not canStartR() then
+    joinRaidOn=false
+    pcall(function() jrT:Set(false) end)
+end
+if joinDunOn and not canStartD() then
+    joinDunOn=false
+    pcall(function() jdT:Set(false) end)
 end
 ready=true
 
@@ -527,7 +596,7 @@ local function every(d,tag,flag,fn)
                 local ok,e=pcall(fn)
                 if not ok and e~=lastE then
                     lastE=e
-                    print("[Raid] "..tag.." error: "..tostring(e))
+                    print("["..tag.."] error: "..tostring(e))
                 end
             end
         end
@@ -542,6 +611,12 @@ local function click()
         VIM:SendMouseButtonEvent(x,y,0,false,game,0)
     end)
     if not ok and mouse1click then mouse1click() end
+end
+
+local function clickVU()
+    local cam=workspace.CurrentCamera
+    VU:Button1Down(Vector2.new(0,0),cam.CFrame)
+    VU:Button1Up(Vector2.new(0,0),cam.CFrame)
 end
 
 local tgt
@@ -570,40 +645,69 @@ local function hitStep()
     end
 end
 
-local function inRaid() return raidOn and game.PlaceId~=LOBBY end
+local function inRaid() return raidOn and not conflict() and game.PlaceId~=LOBBY end
+local function inDun() return autoDunOn and not conflict() and game.PlaceId~=LOBBY end
 
-every(1,"replay",inRaid,function()
+every(1,"raid replay",inRaid,function()
     local e=tower("Replay")
     if e then e:FireServer() end
     local a=tower("SetAuto")
     if a then a:FireServer(true) end
 end)
-every(0.1,"skip",inRaid,function()
+every(0.1,"raid skip",inRaid,function()
     local e=tower("SkipFilm")
     if e then e:FireServer() end
 end)
-every(0.1,"ability",inRaid,function()
+every(0.1,"raid ability",inRaid,function()
     local e=tower("Ult")
     if e then for s=1,5 do e:FireServer(s) end end
 end)
-every(0.1,"click",inRaid,click)
-every(0.1,"teleport",inRaid,hitStep)
+every(0.1,"raid click",inRaid,click)
+every(0.1,"raid teleport",inRaid,hitStep)
 
-every(DUNGEON_DELAY,"dungeon",function() return dunOn and game.PlaceId==LOBBY and not dunBusy end,function()
-    local ok,why=canStart()
-    if not ok then return plog("Dungeon",why) end
-    if not raidSel or not diffSel then return plog("Dungeon","pick a raid and a difficulty first") end
+every(0.1,"dungeon ability",inDun,function()
+    local e=tower("Ult")
+    if e then for s=1,5 do e:FireServer(s) end end
+end)
+every(1,"dungeon click",inDun,clickVU)
+
+every(DUNGEON_DELAY,"raid join",function() return joinRaidOn and not conflict() and game.PlaceId==LOBBY and not jrBusy end,function()
+    local ok,why=canStartR()
+    if not ok then return plog("Raid join",why) end
+    if not raidSel or not diffSel then return plog("Raid join","pick a raid and a difficulty first") end
     local op,st,tm=dparty("Open"),dparty("Start"),dparty("SetTeam")
-    if not op or not st or not tm then return plog("Dungeon","DungeonParty remotes not found") end
-    dunBusy=true
+    if not op or not st or not tm then return plog("Raid join","DungeonParty remotes not found") end
+    jrBusy=true
     local ok2,e=pcall(function()
         local name=raidSel.." ("..diffSel..")"
-        plog("Dungeon Open",name.." -> "..fmt((op:InvokeServer(name))))
-        plog("Dungeon SetTeam",#team.." units -> "..fmt((tm:InvokeServer(team))))
-        plog("Dungeon Start","-> "..fmt((st:InvokeServer())))
+        plog("Raid Open",name.." -> "..fmt((op:InvokeServer(name))))
+        plog("Raid SetTeam",#team.." units -> "..fmt((tm:InvokeServer(team))))
+        plog("Raid Start","-> "..fmt((st:InvokeServer())))
     end)
-    dunBusy=false
-    if not ok2 then plog("Dungeon","error: "..tostring(e)) end
+    jrBusy=false
+    if not ok2 then plog("Raid join","error: "..tostring(e)) end
+end)
+
+every(0.1,"dungeon join",function() return joinDunOn and not conflict() and game.PlaceId==LOBBY and not jdBusy end,function()
+    local ok,why=canStartD()
+    if not ok then return plog("Dungeon join",why) end
+    if not mapSel then return plog("Dungeon join","pick a map first") end
+    local op,st,tm=dparty("Open"),dparty("Start"),dparty("SetTeam")
+    if not op or not st or not tm then return plog("Dungeon join","DungeonParty remotes not found") end
+    jdBusy=true
+    local ok2,e=pcall(function()
+        local map=mapSel
+        plog("Dungeon Open",map.." -> "..fmt((op:InvokeServer(map))))
+        task.wait(0.1)
+        plog("Dungeon SetTeam",#dteam.." units -> "..fmt((tm:InvokeServer(dteam))))
+        local t0=os.clock()
+        while genv.SnipeRun==run and joinDunOn and not conflict() and game.PlaceId==LOBBY and os.clock()-t0<START_SPAM do
+            plog("Dungeon Start","-> "..fmt((st:InvokeServer())))
+            task.wait(0.1)
+        end
+    end)
+    jdBusy=false
+    if not ok2 then plog("Dungeon join","error: "..tostring(e)) end
 end)
 
 local function errorShown()
@@ -619,7 +723,7 @@ end
 
 task.spawn(function()
     while genv.SnipeRun==run and task.wait(1) do
-        if rejoinOn and not rejoining and errorShown() then
+        if not rejoining and errorShown() then
             rejoining=true
             plog("Rejoin","kicked or disconnected, rejoining the lobby until it works")
             WindUI:Notify({Title="Auto Rejoin",Content="Kicked or disconnected. Rejoining the lobby...",Duration=5})
@@ -627,7 +731,7 @@ task.spawn(function()
                 queue_on_teleport(('loadstring(game:HttpGet("%s"))()'):format(RELOAD))
             end
             task.spawn(function()
-                while genv.SnipeRun==run and rejoinOn do
+                while genv.SnipeRun==run do
                     pcall(function() TP:Teleport(LOBBY,LP) end)
                     task.wait(4)
                 end
@@ -650,6 +754,7 @@ task.spawn(function()
         rps=math.max(rolls-lastRolls,0)
         lastRolls=rolls
         if not teamR then teamR=dparty("SetTeam") end
+        if not openR then openR=dparty("Open") end
     end
 end)
 
@@ -670,14 +775,33 @@ hb=RS.Heartbeat:Connect(function()
     end
     local nt=pendTeam
     if nt then
-        pendTeam=nil
-        if not same(nt,team) then
+        local kind=pendKind
+        pendTeam,pendKind=nil,nil
+        if kind=="dungeon" then
+            if not same(nt,dteam) then
+                dteam=nt
+                drec[#drec+1]={time=os.time(),ids=nt}
+                if #drec>50 then table.remove(drec,1) end
+                saveTeam(DTEAMFILE,dteam,drec)
+                WindUI:Notify({Title="Dungeon team updated",Content=#dteam.." units saved to "..LP.Name.."_SetTeamDungeon.json",Duration=3})
+            end
+        elseif not same(nt,team) then
             team=nt
             rec[#rec+1]={time=os.time(),ids=nt}
             if #rec>50 then table.remove(rec,1) end
-            saveTeam()
-            WindUI:Notify({Title="Team updated",Content=#team.." units saved to "..LP.Name.."_SetTeam.json",Duration=3})
+            saveTeam(TEAMFILE,team,rec)
+            WindUI:Notify({Title="Raid team updated",Content=#team.." units saved to "..LP.Name.."_SetTeam.json",Duration=3})
         end
+    end
+    local cf=conflict()
+    if cf~=wasConflict then
+        wasConflict=cf
+        plog("Mode",cf and "raid and dungeon toggles are both on, everything is paused" or "no conflict, running again")
+        WindUI:Notify({
+            Title=cf and "Raid and Dungeon conflict" or "Resumed",
+            Content=cf and "Raid and Dungeon toggles can't run together, so all of them are paused. Turn off one side to resume the other." or "No more conflict, the remaining side is running again.",
+            Duration=6
+        })
     end
     local t=cur and read(cur)
     local h=rOn and t and hit(t,cur)
@@ -708,5 +832,6 @@ hb=RS.Heartbeat:Connect(function()
     end
     put(pS,"s",s)
     put(pI,"i",("Current %s: %s\nRolls: %d (%d/s, %.2fs)\nUnit ID: %s\nPing: %.0fms"):format(cur and cur.noun or "roll",(t~=nil and t~="" and t or "-"),rolls,rps,lag,cur and cur.id or "-",pingNow))
-    put(pU,"u",unitText())
+    put(pU,"u",unitText(team,"raid"))
+    put(pD,"d",unitText(dteam,"dungeon"))
 end)
